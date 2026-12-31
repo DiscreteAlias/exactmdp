@@ -1,48 +1,104 @@
-# exact — Phase 0 instrument for Cupel Program 02
+# ExactMDP
 
-Exact finite-MDP evaluation with solver-free certificates.
+**Can you check an optimal decision without running the solver that found it?**
 
-Everything is `fractions.Fraction`. Floats are rejected at construction; there is
-no path by which one enters an instance or a certificate.
+In this four-state decision problem, you can. A [969-byte certificate](examples/threshold.json)
+gives enough information to check the optimum and show that every policy based on
+a single cutoff falls short. The [checker](exact/certify.py) uses exact fractions.
 
-## The point
+## Try it
 
-A certificate refuting *"policy class Π contains an optimal policy for M"* can be
-checked **without solving anything**:
+From the repository root, run this with Python 3.12 or 3.13. The example uses
+only the standard library and works offline.
 
-- `v*` satisfying the Bellman optimality equations **is** the optimal value
-  function, by uniqueness of the contraction's fixed point — confirmed by
-  substitution, never by iteration.
-- each listed `v_π` satisfying its own linear system **is** that policy's value —
-  again substitution.
-- the listed policies are enumerated and matched against the class, so nothing is
-  omitted.
-- the gap is a rational comparison.
+```sh
+python3 verify_example.py
+```
 
-`exact/certify.py` therefore imports no solver, and `tests/test_independence.py`
-enforces that structurally by parsing its import graph. A verifier that can call
-the solver is not an independent check.
+The program checks the saved answer, then adds 1/1,000 to one value in memory
+and checks again. It exits successfully only if it accepts the original and
+rejects the change. Look for these two lines at the end.
 
-## Layout
+```text
+All 5 threshold policies fall short at state 0.
+Altered certificate (+1/1000 at state 0) rejected.
+```
 
-    exact/linalg.py    exact Gauss-Jordan over Fraction
-    exact/mdp.py       MDP, validation, policy enumeration
-    exact/solve.py     policy iteration, brute force, backward induction
-    exact/props.py     policy-class predicates (threshold, constant, index-order)
-    exact/emit.py      certificate construction        [uses the solver]
-    exact/certify.py   certificate verification        [MUST NOT use the solver]
+## The decision
 
-## Tests
+Imagine four states numbered 0 through 3. In each state, choose action 0 or 1,
+collect a reward and move to a new state. The [model](verify_example.py) gives
+the rewards and transition probabilities. Each future step discounts rewards
+by a factor of 3/10.
 
-    python3 tests/test_independence.py   # certify.py cannot import a solver
-    python3 tests/test_differential.py   # 3 solvers agree exactly, 200 instances
-    python3 tests/test_endtoend.py       # find, certify, verify, negative control
+A policy like `0011` chooses action 0 in the first two states and action 1
+in the last two. A **threshold policy** can switch from 0 to 1 at most once
+as the state number increases. There are five such policies among the 16
+deterministic stationary policies. Starting at state 0, how well can each do?
 
-## Status
+| Policy | Expected discounted reward | Rounded |
+| --- | ---: | ---: |
+| `0000` | 190159 / 187866 | 1.0122 |
+| `0001` | 47207 / 47159 | 1.0010 |
+| `0011` | 4758025 / 4944422 | 0.9623 |
+| **`0111` (best threshold)** | **9879020 / 9330391** | **1.0588** |
+| `1111` | 4295700 / 22178471 | 0.1937 |
+| **`0100` (optimal)** | **5821985 / 5316199** | **1.0951** |
 
-Working. Verified end to end: a 4-state instance whose optimal policy is
-non-monotone, with all 5 threshold policies strictly worse, certificate 969 bytes,
-verified solver-free, and rejected under a 1/1000 perturbation.
+The optimal policy switches back to 0. That alone would leave open the
+possibility of a tie. The strict gap above the best threshold policy rules
+out every tie for this instance.
 
-Not yet built: exact LP with dual certificates, Gittins index via restart-in-state,
-Bayesian bandit belief-state construction.
+## What the checker proves
+
+For a proposed value vector $v$, the return from taking action $a$ in state
+$s$ and then using those values is
+
+$$
+Q_v(s,a) = R(s,a) + \gamma \sum_t P(t \mid s,a) v(t).
+$$
+
+1. Substitute the proposed optimum into the Bellman equation. In every state,
+   its value must equal the largest action return.
+2. For each listed policy, check that its values equal the returns from its
+   prescribed actions. Since the discount factor is below one, each of these
+   fixed-point equations has a unique solution.
+3. Enumerate the policies independently of the submitted list. Require every
+   threshold policy exactly once, with no extras.
+4. Compare at state 0 using exact arithmetic. A tie fails the strict comparison.
+
+The model and [class predicate](exact/props.py) come from the caller. The JSON
+`claim` labels the proposition under test. Here the certificate **refutes** it.
+The checker does not interpret prose. The 969 bytes cover the certificate alone.
+
+The general checker visits every deterministic stationary policy to establish
+class membership. This costs `nA ** nS` policy visits and limits it to small
+problems. The example makes no claim about models with additional structure
+that guarantees a threshold policy.
+
+## Reproduce the checks
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+- [Reproduction](tests/test_endtoend.py) regenerates the four-state model and
+  the exact certificate bytes from the original seed.
+- [Separation](tests/test_independence.py) runs the example in a temporary
+  directory without the solver, certificate generator or linear algebra files.
+- [Solver comparisons](tests/test_differential.py) compare policy iteration and
+  exhaustive enumeration on 200 seeded models. They share a policy evaluator.
+  The test also checks the Bellman equations directly. A separate 400-step
+  calculation checks convergence on one model.
+- [Validation](tests/test_validation.py) covers ties, nonexistent states,
+  malformed vectors, invalid actions, incomplete policy lists and inexact inputs.
+
+## Origin
+
+ExactMDP began in [July 2026](https://github.com/DiscreteAlias/exactmdp/commit/1fd19cda3ab14b55626bf9ae4c0036bf8166b9f5)
+as part of Cupel, a project on checking machine-generated mathematical claims.
+The example applies standard discounted Markov decision process theory.
+The verification example, validation changes, tests and documentation were
+prepared with AI assistance.
+
+[Apache License 2.0](LICENSE)

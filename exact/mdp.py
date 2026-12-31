@@ -1,8 +1,4 @@
-"""Finite MDP with exact rational parameters.
-
-Every numeric field is a Fraction. Construction validates this; there is no path
-by which a float enters an instance.
-"""
+"""Finite discounted MDPs with exact rational parameters."""
 from fractions import Fraction as F
 from dataclasses import dataclass
 from itertools import product
@@ -11,6 +7,25 @@ from typing import Dict, Iterator, List, Tuple
 State = int
 Action = int
 Policy = List[Action]
+
+
+def rational(value) -> F:
+    """Preserve exact inputs. Fraction(float) would hide prior rounding."""
+    if type(value) not in (int, str) and not isinstance(value, F):
+        raise TypeError("expected an integer, rational string or Fraction")
+    return F(value)
+
+
+def _transitions(row):
+    result = {}
+    for target, probability in row.items():
+        # JSON object keys are strings. Never truncate a numeric state index.
+        if isinstance(target, str):
+            target = int(target)
+        if type(target) is not int or target in result:
+            raise ValueError("expected distinct integer successor states")
+        result[target] = rational(probability)
+    return result
 
 
 @dataclass(frozen=True)
@@ -28,6 +43,11 @@ class MDP:
     gamma: F
 
     def validate(self) -> None:
+        if any(type(n) is not int or n <= 0 for n in (self.nS, self.nA)):
+            raise ValueError("state and action counts must be positive integers")
+        for table in (self.P, self.R):
+            if len(table) != self.nS or any(len(row) != self.nA for row in table):
+                raise ValueError("transition and reward tables must have shape nS by nA")
         if not isinstance(self.gamma, F):
             raise TypeError("gamma must be Fraction")
         if not (0 <= self.gamma < 1):
@@ -40,7 +60,7 @@ class MDP:
                         raise TypeError(f"P[{s}][{a}][{s2}] is {type(p).__name__}, not Fraction")
                     if p < 0:
                         raise ValueError(f"negative probability at P[{s}][{a}][{s2}]")
-                    if not (0 <= s2 < self.nS):
+                    if type(s2) is not int or not (0 <= s2 < self.nS):
                         raise ValueError(f"P[{s}][{a}] targets out-of-range state {s2}")
                 tot = sum(d.values(), F(0))
                 if tot != 1:
@@ -54,22 +74,9 @@ class MDP:
 
         Floats are rejected: pass '1/3' or Fraction(1,3), never 0.333.
         """
-        for row in P:
-            for d in row:
-                for v in d.values():
-                    if isinstance(v, float):
-                        raise TypeError("float probability rejected; use a string or Fraction")
-        for row in R:
-            for v in row:
-                if isinstance(v, float):
-                    raise TypeError("float reward rejected; use a string or Fraction")
-        if isinstance(gamma, float):
-            raise TypeError("float gamma rejected; use a string or Fraction")
-
-        Pf = tuple(tuple({int(k): F(v) for k, v in P[s][a].items()} for a in range(nA))
-                   for s in range(nS))
-        Rf = tuple(tuple(F(R[s][a]) for a in range(nA)) for s in range(nS))
-        m = MDP(nS, nA, Pf, Rf, F(gamma))
+        Pf = tuple(tuple(_transitions(d) for d in row) for row in P)
+        Rf = tuple(tuple(rational(r) for r in row) for row in R)
+        m = MDP(nS, nA, Pf, Rf, rational(gamma))
         m.validate()
         return m
 

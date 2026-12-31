@@ -1,56 +1,54 @@
-"""End to end: find a counterexample, emit a certificate, verify it solver-free."""
-import random, sys, json, pathlib
-from fractions import Fraction as F
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from exact.mdp import MDP
-from exact.solve import policy_iteration
-from exact.props import threshold
+"""Reproduce the original four-state example and check both verdicts."""
+
+import json
+import random
+import sys
+import unittest
+from fractions import Fraction
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from exact.certify import Certificate, verify
 from exact.emit import build
-from exact.certify import verify, Certificate
+from exact.props import threshold
+from exact.solve import policy_iteration
+from tests.instances import rand_mdp
+from verify_example import CERTIFICATE, example_mdp
 
-def rand_mdp(rng, nS, nA, denom=6):
-    P, R = [], []
-    for s in range(nS):
-        rp, rr = [], []
-        for a in range(nA):
-            ws = [rng.randint(0, denom) for _ in range(nS)]
-            if sum(ws) == 0: ws[rng.randrange(nS)] = 1
-            tot = sum(ws)
-            rp.append({s2: F(w, tot) for s2, w in enumerate(ws) if w})
-            rr.append(F(rng.randint(-6, 6), rng.randint(1, 4)))
-        P.append(rp); R.append(rr)
-    return MDP.build(nS, nA, P, R, F(rng.randint(1, 9), 10))
 
-rng = random.Random(20260728)
-cls = threshold()
-found = None
-for i in range(5000):
-    m = rand_mdp(rng, 4, 2)
-    v, pi, _ = policy_iteration(m)
-    if not cls(pi):
-        # optimal policy is non-monotone -- but is EVERY threshold policy strictly worse?
-        cert = build(m, cls, claim="the optimal policy is a threshold policy", notes=f"seed trial {i}")
-        best = max(vv[0] for _, vv in cert.class_values)
-        if cert.v_star[0] > best:
-            found = (i, m, cert, pi); break
+class ExampleTests(unittest.TestCase):
+    def test_reproduce_original_search(self):
+        # The first draw of the July 2026 search already gave a strict gap.
+        model = rand_mdp(random.Random(20260728), 4, 2)
+        self.assertEqual(model, example_mdp())
+        cert = build(model, threshold(), claim="the optimal policy is a threshold policy",
+                     notes="seed trial 0")
+        self.assertEqual(json.dumps(cert.to_json(), indent=1).encode(), CERTIFICATE.read_bytes())
+        optimal, policy, _ = policy_iteration(model)
+        self.assertEqual(policy, [0, 1, 0, 0])
+        self.assertEqual(cert.v_star, optimal)
+        self.assertEqual(len(cert.class_values), 5)
+        self.assertEqual(optimal[0], Fraction(5821985, 5316199))
+        best = max(v[0] for _, v in cert.class_values)
+        self.assertEqual(best, Fraction(9879020, 9330391))
+        self.assertGreater(optimal[0], best)
 
-i, m, cert, pi_star = found
-print(f"counterexample found at trial {i}")
-print(f"  optimal policy      : {pi_star}   (not monotone)")
-print(f"  v*(s0)              : {cert.v_star[0]}")
-print(f"  best threshold v(s0): {max(v[0] for _, v in cert.class_values)}")
-print(f"  in-class policies   : {len(cert.class_values)}")
-print()
+    def test_json_round_trip_and_negative_control(self):
+        model = example_mdp()
+        data = json.loads(CERTIFICATE.read_bytes())
+        cert = Certificate.from_json(data)
+        self.assertEqual(cert.to_json(), data)
+        good = verify(model, cert, threshold())
+        self.assertTrue(good.ok, str(good))
 
-# round-trip through JSON, then verify with no access to the solver
-blob = json.dumps(cert.to_json(), indent=1)
-cert2 = Certificate.from_json(json.loads(blob))
-print(verify(m, cert2, cls))
-print(f"\ncertificate size: {len(blob)} bytes")
+        # The change enlarges the gap. Only a value check can catch it.
+        cert.v_star[0] += Fraction(1, 1000)
+        bad = verify(model, cert, threshold())
+        self.assertFalse(bad.ok, str(bad))
+        self.assertTrue(any("Bellman" in name and not ok for name, ok in bad.checks.items()))
 
-# negative control: corrupt one entry, confirm rejection
-bad = Certificate.from_json(json.loads(blob))
-bad.v_star[0] += F(1, 1000)
-rep = verify(m, bad, cls)
-assert not rep.ok
-print(f"\nnegative control (v* perturbed by 1/1000): {'REJECTED' if not rep.ok else 'ACCEPTED -- BUG'}")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

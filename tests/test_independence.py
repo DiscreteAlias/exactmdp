@@ -1,25 +1,48 @@
-"""The verifier must not be able to solve. Structural, not aspirational."""
-import ast, pathlib, sys
+"""Check the verifier's imports and run the example without the solver files."""
 
-ROOT = pathlib.Path(__file__).resolve().parents[1] / "exact"
+import ast
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
 
-def imports_of(fname):
-    tree = ast.parse((ROOT / fname).read_text())
-    out = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            out |= {a.name for a in n.names}
-        elif isinstance(n, ast.ImportFrom):
-            out.add(n.module or "")
-    return out
+ROOT = Path(__file__).resolve().parents[1]
 
-def test_certify_is_solver_free():
-    imp = imports_of("certify.py")
-    banned = {"solve", ".solve", "exact.solve", "emit", "exact.emit", "linalg", ".linalg"}
-    hit = imp & banned
-    assert not hit, f"certify.py imports a solver: {hit}"
-    print("  certify.py imports:", sorted(imp))
-    print("  OK -- verification cannot call the solver")
+
+class IndependenceTests(unittest.TestCase):
+    def test_no_direct_solver_imports(self):
+        tree = ast.parse((ROOT / "exact" / "certify.py").read_text(encoding="utf-8"))
+        modules = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(item.name for item in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                modules.add(node.module or "")
+                if node.module in (None, "exact"):
+                    modules.update(item.name for item in node.names)
+        banned = {"emit", "linalg", "solve"}
+        self.assertFalse({name.removeprefix("exact.") for name in modules} & banned)
+
+    def test_verification_only_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("verify_example.py", "examples/threshold.json",
+                         "exact/__init__.py", "exact/mdp.py", "exact/props.py",
+                         "exact/certify.py"):
+                target = Path(directory) / name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(ROOT / name, target)
+            # Ignore PYTHON* settings and skip site packages in the child.
+            result = subprocess.run(
+                [sys.executable, "-E", "-S", "verify_example.py"],
+                cwd=directory, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("CERTIFICATE VERIFIED", result.stdout)
+            self.assertIn("All 5 threshold policies fall short at state 0.", result.stdout)
+            self.assertIn("Altered certificate (+1/1000 at state 0) rejected.", result.stdout)
+
 
 if __name__ == "__main__":
-    test_certify_is_solver_free()
+    unittest.main(verbosity=2)
