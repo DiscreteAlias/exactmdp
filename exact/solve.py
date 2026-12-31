@@ -1,7 +1,7 @@
 """Exact MDP solvers.
 
-Three independent methods, kept separate so they can be differential-tested
-against each other:
+Policy iteration and enumeration share a linear-system evaluator.
+Finite-horizon induction uses a separate recurrence.
 
   policy_iteration  -- exact, terminates finitely
   brute_force       -- enumerate every deterministic policy
@@ -88,7 +88,7 @@ def brute_force_pointwise(m: MDP) -> List[F]:
 def finite_horizon(m: MDP, H: int) -> Tuple[List[List[F]], List[Policy]]:
     """Backward induction over H stages. Returns (values[0..H], policies[0..H-1]).
 
-    values[H] is all-zero; values[h] is the optimal h-to-go value.
+    values[H] is all-zero. At stage h there are H-h decisions remaining.
     """
     V = [[F(0)] * m.nS for _ in range(H + 1)]
     PI: List[Policy] = []

@@ -1,7 +1,6 @@
 """Certificates for "policy class Pi contains no optimal policy for M".
 
-CRITICAL INVARIANT: this module must never import exact.solve.
-Enforced by tests/test_independence.py.
+The example runs without the solver files. See tests/test_independence.py.
 
 Design note -- why the certificate lists every in-class policy
 --------------------------------------------------------------
@@ -20,20 +19,19 @@ then pure substitution plus an enumeration of the class:
   * the listed policies are exactly the class        -> nothing omitted
   * v*(s0) exceeds all of them                       -> no in-class policy is optimal
 
-Nothing above solves anything. Every step is arithmetic on Fractions.
-The cost is certificate size, which is the right resource to spend: threshold and
-index classes are O(nS) policies.
+For two actions there are nS + 1 nondecreasing policies. The general
+predicate interface still visits all nA ** nS policies to check membership.
 """
 from fractions import Fraction as F
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
 
-from .mdp import MDP, all_policies
+from .mdp import MDP, all_policies, rational
 
 
 @dataclass
 class Certificate:
-    claim: str                                            # the claim, stated in full
+    claim: str                                            # descriptive label of the claim being refuted
     v_star: List[F]                                       # claimed optimal value function
     class_values: List[Tuple[Tuple[int, ...], List[F]]]   # (policy, its exact value)
     s0: int = 0                                           # state exhibiting the gap
@@ -50,13 +48,46 @@ class Certificate:
 
     @staticmethod
     def from_json(d: Dict[str, Any]) -> "Certificate":
+        def array(xs):
+            if not isinstance(xs, (list, tuple)):
+                raise TypeError("expected a JSON array")
+            return xs
+
+        def values(xs):
+            return [rational(x) for x in array(xs)]
+
+        state = d.get("s0", 0)
+        if type(state) is not int:
+            raise TypeError("s0 must be an integer")
         return Certificate(
             claim=d["claim"],
-            v_star=[F(x) for x in d["v_star"]],
-            class_values=[(tuple(pi), [F(x) for x in v]) for pi, v in d["class_values"]],
-            s0=int(d.get("s0", 0)),
+            v_star=values(d["v_star"]),
+            class_values=[(tuple(array(pi)), values(v))
+                          for pi, v in array(d["class_values"])],
+            s0=state,
             notes=d.get("notes", ""),
         )
+
+    def validate(self, m: MDP) -> None:
+        """Check all indices and lengths before using any value in a comparison."""
+        if type(self.s0) is not int or not 0 <= self.s0 < m.nS:
+            raise ValueError("s0 must be a valid state index")
+
+        def check_values(v):
+            if not isinstance(v, (list, tuple)) or len(v) != m.nS:
+                raise ValueError("expected exactly one value per state")
+            if not all(isinstance(x, F) for x in v):
+                raise TypeError("certificate values must be Fractions")
+
+        check_values(self.v_star)
+        if not isinstance(self.class_values, (list, tuple)):
+            raise TypeError("expected a list of policy/value pairs")
+        for pi, v in self.class_values:
+            if not isinstance(pi, (list, tuple)) or len(pi) != m.nS:
+                raise ValueError("expected exactly one action per state")
+            if any(type(a) is not int or not 0 <= a < m.nA for a in pi):
+                raise ValueError("policy contains an invalid action")
+            check_values(v)
 
 
 @dataclass
@@ -80,22 +111,29 @@ def _q(m: MDP, s: int, a: int, v: List[F]) -> F:
 
 
 def verify(m: MDP, cert: Certificate, in_class) -> Report:
-    """Check a certificate. No solving and no iteration -- substitution only.
+    """Check the values by substitution, without solving for them.
 
-    in_class : Policy -> bool, defining the restricted class.
+    The caller supplies the model and the policy predicate. The claim and
+    notes fields are descriptive text and have no effect on the verdict.
     """
     r = Report()
 
     try:
         m.validate()
         r.checks["instance is valid and fully rational"] = True
-    except Exception as e:
+    except (ValueError, TypeError) as e:
         r.checks["instance is valid and fully rational"] = False
         r.detail["instance is valid and fully rational"] = str(e)
+        return r
 
-    r.checks["certificate carries no floats"] = (
-        all(isinstance(x, F) for x in cert.v_star)
-        and all(isinstance(x, F) for _, v in cert.class_values for x in v))
+    structure = "certificate has valid indices, dimensions and rational values"
+    try:
+        cert.validate(m)
+    except (ValueError, TypeError) as e:
+        r.checks[structure] = False
+        r.detail[structure] = str(e)
+        return r
+    r.checks[structure] = True
 
     # v* satisfies Bellman optimality  =>  v* is THE optimal value function
     bad = []
@@ -121,10 +159,13 @@ def verify(m: MDP, cert: Certificate, in_class) -> Report:
     # the listed policies are EXACTLY the class -- nothing omitted, nothing foreign
     listed = {tuple(pi) for pi, _ in cert.class_values}
     actual = {tuple(pi) for pi in all_policies(m.nS, m.nA) if in_class(pi)}
-    r.checks["listed policies are exactly the class"] = (listed == actual)
-    if listed != actual:
-        r.detail["listed policies are exactly the class"] = (
-            f"missing={sorted(actual - listed)[:3]}  foreign={sorted(listed - actual)[:3]}")
+    duplicates = len(cert.class_values) - len(listed)
+    coverage = "every in-class policy is listed exactly once"
+    r.checks[coverage] = listed == actual and not duplicates
+    if not r.checks[coverage]:
+        r.detail[coverage] = (
+            f"missing={sorted(actual - listed)[:3]}  foreign={sorted(listed - actual)[:3]}  "
+            f"duplicates={duplicates}")
 
     # the gap
     key = f"v*(s{cert.s0}) exceeds every in-class policy"
